@@ -1,0 +1,153 @@
+{% import 'macros/_account_macros.html' as account_macros with context %}
+{% set requested = request.args.get('mode') %}
+{% set result = extension.result(requested) %}
+{% macro money(number, currency) -%}
+  {{ number|format_currency(currency)|incognito }}
+{%- endmacro %}
+{% macro cell(number, currency, class="") -%}
+  <td class="num {{ class }}">{% if number %}{{ money(number, currency) }}{% endif %}</td>
+{%- endmacro %}
+{% macro standing(number) -%}
+  {{ "Owing" if number > 0 else "Prepaid" if number < 0 else "Settled" }}
+{%- endmacro %}
+
+<style>
+  .tithing-summary { display: flex; flex-wrap: wrap; gap: 0.5em 2.5em; margin: 1em 0; }
+  .tithing-summary dt { color: var(--text-color-lighter); }
+  .tithing-summary dd { margin: 0; font-size: 1.5em; font-family: var(--font-family-monospaced); }
+  .tithing-notice { padding: 0.5em 1em; border-left: 4px solid var(--warning, orange); background: var(--table-header-background); }
+  .tithing-table { width: 100%; max-width: 75em; margin-bottom: 2em; }
+  .tithing-table .num { text-align: right; }
+  .tithing-table th { text-align: center; }
+  .tithing-table .start { border-left: 2px solid var(--table-border, silver); }
+  .tithing-table .date { white-space: nowrap; }
+  .tithing-table .quiet, .tithing-table .estimate td { font-style: italic; opacity: 0.75; }
+  .tithing-table ul { margin: 0.25em 0 0; padding-left: 1.5em; font-size: 0.9em; }
+  .tithing-table tfoot td { font-weight: 600; }
+</style>
+
+{% for error in result.errors %}
+<p class="tithing-notice">{{ error.message }}{% if error.entry %} ({{ error.entry.date }}){% endif %}</p>
+{% endfor %}
+
+{% if not result.periods %}
+<p>Tithing isn't set up yet, or the settings above need fixing. Add this to your ledger, with the date to start from:</p>
+<pre>2026-01-01 custom "tithing" "start"
+  basis: "gross"
+  income: "Income"
+  exclude: "Income:Gifts"</pre>
+{% else %}
+
+{% set statements = extension.statements(result) %}
+{% set is_preview = requested in extension.modes and requested != extension.result().periods[-1].settings.mode %}
+{% set stale = extension.stale(result) %}
+
+<p>
+  Tithing on:
+  {% for mode, label in (("income", "income"), ("net-worth", "yearly increase in net worth")) %}
+    {% if mode == result.periods[-1].settings.mode %}<strong>{{ label }}</strong>
+    {% else %}<a href="{{ url_for('extension_report', extension_name=extension.name, mode=mode) }}">{{ label }}</a>
+    {% endif %}
+    {% if not loop.last %}|{% endif %}
+  {% endfor %}
+</p>
+
+{% if is_preview %}
+<p class="tithing-notice">This is a comparison only. Your accruals are based on the other method; to switch, change <code>mode</code> at a reset.</p>
+{% else %}
+{% set names = extension.names(result) %}
+{% macro files() %}{% for name in names %}<code>{{ name }}</code>{% if not loop.last %}, {% endif %}{% endfor %}{% endmacro %}
+{% set missing = extension.needs_include(result) %}
+<p{% if stale or missing %} class="tithing-notice"{% endif %}>
+  {% if stale %}
+  {{ stale }} {{ "entry" if stale == 1 else "entries" }} in {{ files() }} {{ "is" if stale == 1 else "are" }} missing or out of date, so account balances elsewhere in Fava may differ from this page.
+  {% else %}
+  {{ files() }} {{ "is" if names|length == 1 else "are" }} up to date{% if extension.updated(result) %} (written {{ extension.updated(result) }}){% endif %}.
+  {% endif %}
+  {% for name in missing %}<br>Your ledger also needs this line: <code>include "{{ name }}"</code>{% endfor %}
+  <button type="button" id="tithing-update" disabled>Recalculate and update {{ names[0] if names|length == 1 else "files" }}</button>
+  <span id="tithing-message" role="status"></span>
+</p>
+{% endif %}
+
+{% if not statements %}<p>Nothing in the dates you've filtered to.</p>{% endif %}
+
+{% for statement in statements %}
+{% set settings = statement.period.settings %}
+{% set currency = settings.currency %}
+{% set accrued = statement.total("income", "increase") %}
+{% set paid = -statement.total("payment") %}
+
+{% if loop.first %}
+<dl class="tithing-summary">
+  <div><dt>{{ standing(statement.closing) }}</dt><dd>{{ money(statement.closing|abs, currency) }} {{ currency }}</dd></div>
+  <div><dt>Balance forward</dt><dd>{{ money(statement.opening, currency) }}</dd></div>
+  <div><dt>Tithing accrued</dt><dd>{{ money(accrued, currency) }}</dd></div>
+  <div><dt>Tithing paid</dt><dd>{{ money(paid, currency) }}</dd></div>
+  {% if statement.projected is not none %}
+  <div><dt>{{ standing(statement.projected) }} if the year ended today</dt><dd>{{ money(statement.projected|abs, currency) }}</dd></div>
+  {% endif %}
+</dl>
+{% endif %}
+
+{% if statements|length > 1 and not loop.first %}<details><summary>{% endif %}
+<strong>{{ statement.period.start }} to {{ (statement.period.end|string + " (reset)") if statement.period.end else "now" }}</strong>:
+{{ (settings.rate * 100).normalize().__format__("f") }}% of
+{% if settings.mode == "income" %}{{ settings.basis }} income{% else %}the yearly increase in net worth{% endif %},
+in {{ account_macros.account_name(ledger, settings.liability) }}
+{% if statements|length > 1 and not loop.first %}</summary>{% endif %}
+
+<table class="tithing-table">
+  <thead>
+    <tr>
+      <th rowspan="2">Date</th>
+      <th rowspan="2">Description</th>
+      <th colspan="2" class="start">General ({{ currency }})</th>
+      <th colspan="3" class="start">Tithing ({{ currency }})</th>
+    </tr>
+    <tr>
+      <th class="start" title="Income">Credit</th>
+      <th title="Deductions">Debit</th>
+      <th class="start" title="Adds to what you owe">Credit</th>
+      <th title="Payments: takes away from what you owe">Debit</th>
+      <th title="What you owe; negative if prepaid">Balance</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td></td><td>Balance Forward</td>
+      <td class="start"></td><td></td><td class="start"></td><td></td>
+      <td class="num">{{ money(statement.opening, currency) }}</td>
+    </tr>
+    {% for row in statement.rows %}
+    {% set tithing = row.tithing or row.estimate or 0 %}
+    <tr class="{{ row.kind }}">
+      <td class="date">{{ row.date }}</td>
+      <td>
+        {% if row.entry %}<a href="#context-{{ row.entry|hash_entry }}">{{ row.description or "(no description)" }}</a>
+        {% else %}{{ row.description }}{% endif %}
+        {% if row.kind == "estimate" %} (estimate, if the year ended today){% endif %}
+        {% if row.details %}<ul>{% for label, number in row.details %}<li>{{ label }}: {{ money(number, currency) }}</li>{% endfor %}</ul>{% endif %}
+      </td>
+      {{ cell(row.income, currency, "start") }}
+      {{ cell(row.deductions, currency, "quiet" if row.kind == "income" and settings.basis == "gross" else "") }}
+      {{ cell(tithing if tithing > 0 else 0, currency, "start") }}
+      {{ cell(-tithing if tithing < 0 else 0, currency) }}
+      <td class="num">{{ money(row.balance + (row.estimate or 0), currency) }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+  <tfoot>
+    <tr>
+      <td></td><td>{{ standing(statement.closing) }}{% if statement.projected is not none %} today, without the estimate{% endif %}</td>
+      <td class="start"></td><td></td><td class="start"></td><td></td>
+      <td class="num">{{ money(statement.closing, currency) }}</td>
+    </tr>
+  </tfoot>
+</table>
+{% if settings.mode == "income" and settings.basis == "gross" and settings.deductions %}
+<p>Deductions are shown for information; tithing is on the gross amount.</p>
+{% endif %}
+{% if statements|length > 1 and not loop.first %}</details>{% endif %}
+{% endfor %}
+{% endif %}
