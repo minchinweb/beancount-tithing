@@ -1,5 +1,5 @@
 # Copyright (c) 2026 William Minchin
-"""The ``bean-tithing`` command, which writes `tithing.bean`."""
+"""The ``bean-tithing`` command, which writes the accruals."""
 
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.check:
         printer.print_errors(errors, file=sys.stderr)
-        stale = count_stale(entries, result, options)
+        stale = count_stale(entries, result)
         print(f"{stale} entries out of date." if stale else "Up to date.")
         return 1 if stale or result.errors else 0
     if args.print:
@@ -57,7 +57,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     try:
-        written = write(entries, result, options)
+        written = write(entries, result)
     except NotGeneratedError as error:
         print(error, file=sys.stderr)
         return 1

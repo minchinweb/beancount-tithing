@@ -4,7 +4,7 @@ Works out what tithing is owed, and the statement of account.
 
 Nothing here writes files or knows about Fava. ``compute`` takes the ledger's
 directives and returns both the statement (for the Fava page) and the directives
-that belong in ``tithing.bean``.
+that belong in the generated files.
 
 In this module an amount of tithing is positive when it is owed. That is the
 opposite of Beancount's sign for a liability account.
@@ -24,6 +24,7 @@ from beancount.core import convert, prices
 from beancount.core.amount import Amount
 from beancount.core.data import (
     EMPTY_SET,
+    Custom,
     Directive,
     Open,
     Posting,
@@ -38,7 +39,7 @@ ZERO = Decimal()
 CENT = Decimal("0.01")
 ONE_DAY = datetime.timedelta(days=1)
 
-GENERATED = "tithing-generated"  # marks the directives in `tithing.bean`
+GENERATED = "tithing-generated"  # marks the directives this package wrote
 OPT_OUT = "tithing"  # `tithing: FALSE` leaves a transaction's income out
 TAG = "tithing"
 
@@ -70,6 +71,7 @@ class Period:
     start: datetime.date
     end: datetime.date | None  # exclusive
     settings: Settings
+    entry: Custom  # the start or reset
     opening: Decimal = ZERO
     rows: list[Row] = field(default_factory=list)
 
@@ -84,7 +86,7 @@ class Result:
     """Everything ``compute`` works out."""
 
     periods: list[Period] = field(default_factory=list)
-    #: What `tithing.bean` should hold.
+    #: What the generated files should hold.
     directives: list[Directive] = field(default_factory=list)
     #: The link shared with each accrual, by ``id()`` of the income transaction.
     links: dict[int, str] = field(default_factory=dict)
@@ -96,7 +98,7 @@ class Result:
 
 
 def is_generated(entry: Directive) -> bool:
-    """Whether a directive came from `tithing.bean`."""
+    """Whether a directive came from a generated file."""
     return bool(entry.meta and entry.meta.get(GENERATED))
 
 
@@ -393,7 +395,8 @@ class _Calculator:
             row = Row(
                 last_day,
                 "increase" if is_finished else "estimate",
-                f"Increase in net worth, {start} to {last_day}",
+                f"{'Decrease' if increase < 0 else 'Increase'} in net worth, "
+                f"{start} to {last_day}",
                 income=max(increase, ZERO),
                 deductions=max(-increase, ZERO),
                 details=details[:2] + [line for line in details[2:] if line[1]],
@@ -461,15 +464,21 @@ class _Calculator:
                 rows.append(Row(entry.date, kind, describe(entry), owed, entry=entry))
         return rows
 
-    def clear(self, period: Period, account: str, date: datetime.date) -> None:
-        """Bring an account to zero on the day before a reset."""
-        settings = replace(period.settings, liability=account)
-        owed = self.owed_before(account, settings.currency, date)
-        if owed:
-            text = f"Tithing balance cleared by reset on {date}"
-            day = date - ONE_DAY
-            self.generate(day, text, -owed, settings)
-            period.rows.append(Row(day, "cleared", text, -owed))
+    def clear(
+        self, settings: Settings, account: str, day: datetime.date, text: str
+    ) -> list[Row]:
+        """
+        Bring an account to zero at the end of a day, without a payment.
+
+        Returns:
+            The row for it, or nothing if the account is at zero already.
+        """
+        settings = replace(settings, liability=account)
+        owed = self.owed_before(account, settings.currency, day + ONE_DAY)
+        if not owed:
+            return []
+        self.generate(day, text, -owed, settings)
+        return [Row(day, "cleared", text, -owed)]
 
     def run(self) -> Result:
         """Work through the periods in order."""
@@ -480,24 +489,39 @@ class _Calculator:
                 change.date,
                 None if is_last else self.changes[index + 1].date,
                 settings,
+                change.entry,
             )
             previous = self.result.periods[-1] if self.result.periods else None
+            day_before = change.date - ONE_DAY
+            reset_text = f"Tithing balance cleared by reset on {change.date}"
             if change.is_reset and previous:
-                self.clear(previous, previous.settings.liability, change.date)
+                previous.rows += self.clear(
+                    previous.settings,
+                    previous.settings.liability,
+                    day_before,
+                    reset_text,
+                )
                 self.balance(previous)
             period.opening = self.owed_before(
                 settings.liability, settings.currency, change.date
             )
             if change.is_reset:
-                self.clear(period, settings.liability, change.date)
+                period.rows += self.clear(
+                    settings, settings.liability, day_before, reset_text
+                )
 
             if settings.mode == "income":
                 rows = self.income_rows(period)
             else:
                 rows = self.increase_rows(period, change)
             rows = self.payment_rows(period) + rows
+            for day in change.clears:
+                if day <= self.today:
+                    text = "Tithing balance cleared"
+                    rows += self.clear(settings, settings.liability, day, text)
             if settings.mode == "income":
-                # within a day, income comes before the payment it leads to
+                # within a day, income comes before the payment it leads to, and
+                # clearing the balance stays last
                 rows.sort(key=lambda row: (row.date, row.kind != "income"))
             else:
                 rows.sort(key=lambda row: row.date)
@@ -554,7 +578,7 @@ def compute(
         mode: Use this mode throughout, whatever the settings say, to compare.
 
     Returns:
-        The statement, the directives for `tithing.bean`, and any errors.
+        The statement, the directives to write, and any errors.
     """
     today = today or datetime.date.today()
     changes, errors = read_changes(entries, options)

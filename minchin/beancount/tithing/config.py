@@ -10,6 +10,8 @@ Reads the settings, which live in the ledger as dated ``custom`` directives.
 
    2027-01-01 custom "tithing" "reset"
      liability: Liabilities:TithingOwed
+
+   2027-12-31 custom "tithing" "clear"
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from dataclasses import dataclass, replace
 import datetime
 from decimal import Decimal
 from fnmatch import fnmatchcase
+from pathlib import Path
 from typing import Any, NamedTuple
 
 from beancount.core import account as account_lib
@@ -50,7 +53,8 @@ class Settings:
     deductions: tuple[str, ...] = ()
     expense: str = "Expenses:Tithing"
     liability: str = "Liabilities:Tithing"
-    output: str = "tithing.bean"
+    #: ``read_changes`` adds the folder of the file the settings are in.
+    output: str = "tithing-{year}.bean"
 
 
 @dataclass(frozen=True)
@@ -61,6 +65,8 @@ class Change:
     is_reset: bool
     settings: Settings
     entry: Custom
+    #: Days at the end of which the balance is cleared, with nothing else changed.
+    clears: tuple[datetime.date, ...] = ()
 
 
 def matches(account: str, patterns: Iterable[str]) -> bool:
@@ -136,7 +142,7 @@ def read_changes(
     """
     Read every ``custom "tithing"`` directive.
 
-    A setting left out of a reset keeps its value from before. If anything is
+    A "clear" is kept with the start or reset it comes after. A setting left out of a reset keeps its value from before. If anything is
     wrong, no changes are returned: figures from half-read settings would
     mislead.
 
@@ -155,21 +161,28 @@ def read_changes(
 
     changes: list[Change] = []
     errors: list[TithingError] = []
+    dates: set[datetime.date] = set()
     for entry in entries:
         if not isinstance(entry, Custom) or entry.type != DIRECTIVE:
             continue
         problems = []
         kind = entry.values[0].value if len(entry.values) == 1 else None
-        if kind not in ("start", "reset"):
-            problems.append('expected custom "tithing" "start" or "reset"')
+        if kind not in ("start", "reset", "clear"):
+            problems.append('expected custom "tithing" "start", "reset" or "clear"')
         elif kind == "start" and changes:
             problems.append('already started; use "reset" to start again')
-        if changes and changes[-1].date == entry.date:
-            problems.append("only one start or reset is allowed per day")
+        elif kind == "clear" and not changes:
+            problems.append('"clear" has to come after a "start"')
+        if entry.date in dates:
+            problems.append("only one start, reset or clear is allowed per day")
+        dates.add(entry.date)
 
         values = {}
         for key, value in entry.meta.items():
             if key in ("filename", "lineno") or key.startswith("__"):
+                continue
+            if kind == "clear":
+                problems.append(f"\"clear\" takes no settings, but has '{key}'")
                 continue
             if key not in known:
                 problems.append(
@@ -180,12 +193,21 @@ def read_changes(
                 values[key] = _parse_value(key, value)
             except ValueError as error:
                 problems.append(str(error))
+        if "output" in values or not changes:
+            # like an `include`, it is relative to the file it's written in
+            folder = Path(entry.meta["filename"]).parent
+            output = values.get("output", settings.output)
+            values["output"] = str(folder / output)
         settings = replace(settings, **values)
-        if not problems:
+        if not problems and kind != "clear":
             problems = _check_settings(settings, accounts)
         errors += [
             TithingError(entry.meta, f"Tithing: {problem}", entry)
             for problem in problems
         ]
-        changes.append(Change(entry.date, kind == "reset", settings, entry))
+        if kind != "clear":
+            changes.append(Change(entry.date, kind == "reset", settings, entry))
+        elif changes:
+            clears = (*changes[-1].clears, entry.date)
+            changes[-1] = replace(changes[-1], clears=clears)
     return ([] if errors else changes), errors

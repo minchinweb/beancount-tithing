@@ -1,12 +1,11 @@
 # Copyright (c) 2026 William Minchin
-"""Writes `tithing.bean`, and checks whether the loaded one is up to date."""
+"""Writes the generated files, and checks whether the loaded ones are up to date."""
 
 from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Hashable, Iterable
 from pathlib import Path
-from typing import Any
 
 from beancount.core.data import Directive, Transaction
 from beancount.parser import printer
@@ -20,32 +19,26 @@ HEADER = f"""{MARKER} Don't edit: changes are overwritten.
 
 
 class NotGeneratedError(Exception):
-    """The output file exists, and this package didn't write it."""
+    """The output file holds something this package didn't write."""
 
 
-def _folder(options: dict[str, Any]) -> Path:
-    """The main ledger's folder, which output files are relative to."""
-    return Path(options["filename"]).parent
-
-
-def by_file(result: Result, options: dict[str, Any]) -> dict[Path, list[Directive]]:
+def by_file(result: Result) -> dict[Path, list[Directive]]:
     """
     Group the directives by the file they belong in, oldest first.
 
     The file in use now is always there, even if it is empty so far, so that an
     ``include`` of it works.
     """
-    folder = _folder(options)
     files: dict[Path, list[Directive]] = {}
     for entry in sorted(result.directives, key=lambda entry: entry.date):
         name = result.outputs[id(entry)]
-        files.setdefault((folder / name).resolve(), []).append(entry)
-    files.setdefault((folder / result.current_output).resolve(), [])
+        files.setdefault(Path(name).resolve(), []).append(entry)
+    files.setdefault(Path(result.current_output).resolve(), [])
     return files
 
 
 def render(directives: Iterable[Directive]) -> str:
-    """The text of a `tithing.bean`."""
+    """The text of a generated file."""
     return "\n".join([HEADER, *map(printer.format_entry, directives)])
 
 
@@ -54,9 +47,7 @@ def _source(entry: Directive) -> Path:
     return Path(entry.meta["filename"]).resolve()
 
 
-def write(
-    entries: Iterable[Directive], result: Result, options: dict[str, Any]
-) -> dict[Path, int]:
+def write(entries: Iterable[Directive], result: Result) -> dict[Path, int]:
     """
     Write every output file.
 
@@ -66,21 +57,28 @@ def write(
     Args:
         entries: The ledger's directives.
         result: What ``compute`` made of them.
-        options: Beancount's options map.
 
     Returns:
         The number of directives in each file written.
 
     Raises:
-        NotGeneratedError: If this would overwrite somebody else's file. Nothing
-            is written.
+        NotGeneratedError: If this would overwrite somebody else's file, or
+            entries added to a generated one. Nothing is written.
     """
-    files = by_file(result, options)
+    files = by_file(result)
+    handwritten = set()
     for entry in entries:
         if is_generated(entry):
             files.setdefault(_source(entry), [])
+        else:
+            handwritten.add(_source(entry))
 
     for path in files:
+        if path in handwritten:
+            raise NotGeneratedError(
+                f"{path} has entries that beancount-tithing didn't generate, so "
+                "nothing was written. Move them to another file, or change 'output'"
+            )
         if path.exists():
             existing = path.read_text(encoding="utf-8")
             if existing.strip() and not existing.startswith(MARKER):
@@ -102,16 +100,14 @@ def _key(entry: Directive, path: Path) -> Hashable:
     return (path, entry.date, entry.account)
 
 
-def count_stale(
-    entries: Iterable[Directive], result: Result, options: dict[str, Any]
-) -> int:
+def count_stale(entries: Iterable[Directive], result: Result) -> int:
     """Count the directives that are missing, changed, left over or misplaced."""
     loaded = Counter(
         _key(entry, _source(entry)) for entry in entries if is_generated(entry)
     )
     expected = Counter(
         _key(entry, path)
-        for path, directives in by_file(result, options).items()
+        for path, directives in by_file(result).items()
         for entry in directives
     )
     missing = (expected - loaded).total()

@@ -58,13 +58,14 @@
 {% set names = extension.names(result) %}
 {% macro files() %}{% for name in names %}<code>{{ name }}</code>{% if not loop.last %}, {% endif %}{% endfor %}{% endmacro %}
 {% set missing = extension.needs_include(result) %}
-<p{% if stale or missing %} class="tithing-notice"{% endif %}>
+<p{% if stale or missing or extension.lacks_plugin() %} class="tithing-notice"{% endif %}>
   {% if stale %}
   {{ stale }} {{ "entry" if stale == 1 else "entries" }} in {{ files() }} {{ "is" if stale == 1 else "are" }} missing or out of date, so account balances elsewhere in Fava may differ from this page.
   {% else %}
   {{ files() }} {{ "is" if names|length == 1 else "are" }} up to date{% if extension.updated(result) %} (written {{ extension.updated(result) }}){% endif %}.
   {% endif %}
-  {% for name in missing %}<br>Your ledger also needs this line: <code>include "{{ name }}"</code>{% endfor %}
+  {% for name in missing %}<br><code>{{ extension.settings_file(result).name }}</code> also needs this line: <code>include "{{ name }}"</code>{% endfor %}
+  {% if extension.lacks_plugin() %}<br>Your main ledger file needs this line, or income isn't linked to its accruals: <code>plugin "minchin.beancount.tithing"</code>{% endif %}
   <button type="button" id="tithing-update" disabled>Recalculate and update {{ names[0] if names|length == 1 else "files" }}</button>
   <span id="tithing-message" role="status"></span>
 </p>
@@ -77,6 +78,7 @@
 {% set currency = settings.currency %}
 {% set accrued = statement.total("income", "increase") %}
 {% set paid = -statement.total("payment") %}
+{% set cleared = -statement.total("cleared") %}
 
 {% if loop.first %}
 <dl class="tithing-summary">
@@ -84,6 +86,9 @@
   <div><dt>Balance forward</dt><dd>{{ money(statement.opening, currency) }}</dd></div>
   <div><dt>Tithing accrued</dt><dd>{{ money(accrued, currency) }}</dd></div>
   <div><dt>Tithing paid</dt><dd>{{ money(paid, currency) }}</dd></div>
+  {% if cleared %}
+  <div><dt>Cleared without payment</dt><dd>{{ money(cleared, currency) }}</dd></div>
+  {% endif %}
   {% if statement.projected is not none %}
   <div><dt>{{ standing(statement.projected) }} if the year ended today</dt><dd>{{ money(statement.projected|abs, currency) }}</dd></div>
   {% endif %}

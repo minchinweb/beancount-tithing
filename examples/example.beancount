@@ -5,21 +5,9 @@ option "title" "Tithing example"
 option "operating_currency" "CAD"
 
 plugin "minchin.beancount.tithing"
+
+; take this line out to turn tithing off
 include "tithing.bean"
-
-2026-01-01 custom "fava-extension" "minchin.beancount.tithing.fava_ext"
-
-; 2026: on gross income. Gifts don't count.
-2026-01-01 custom "tithing" "start"
-  basis: "gross"
-  income: "Income:Salary, Income:Interest"
-  exclude: "Income:Gifts"
-  deductions: "Expenses:Taxes"
-
-; Halfway through: clear the balance, switch to net, and use a new account.
-2026-07-01 custom "tithing" "reset"
-  basis: "net"
-  liability: Liabilities:TithingOwed
 
 2025-01-01 open Assets:Chequing CAD
 2025-01-01 open Equity:Opening-Balances
@@ -30,6 +18,7 @@ include "tithing.bean"
 2025-01-01 open Expenses:Living
 2025-01-01 open Expenses:Tithing
 2025-01-01 open Liabilities:Tithing
+2025-01-01 open Liabilities:TithingOwed
 
 2025-12-31 * "Opening balance"
   Assets:Chequing          5000.00 CAD
@@ -44,8 +33,6 @@ include "tithing.bean"
   Liabilities:Tithing       400.00 CAD
   Assets:Chequing
 
-2026-02-02 balance Liabilities:Tithing  0.00 CAD
-
 2026-02-14 * "Grandma" "Birthday money"
   Income:Gifts             -100.00 CAD
   Assets:Chequing
@@ -59,14 +46,9 @@ include "tithing.bean"
   Liabilities:Tithing       250.00 CAD
   Assets:Chequing
 
-2026-03-02 balance Liabilities:Tithing  -150.00 CAD
-
 2026-03-15 * "Rent and groceries"
   Expenses:Living          3000.00 CAD
   Assets:Chequing
-
-; the reset has cleared the old account
-2026-07-01 balance Liabilities:Tithing  0.00 CAD
 
 2026-07-31 * "Acme" "July pay"
   Income:Salary           -4000.00 CAD
@@ -76,6 +58,3 @@ include "tithing.bean"
 2026-08-01 * "Ward" "Tithing for July"
   Liabilities:TithingOwed   350.00 CAD
   Assets:Chequing
-
-; owed 310.00, so 40.00 is prepaid
-2026-08-02 balance Liabilities:TithingOwed  40.00 CAD

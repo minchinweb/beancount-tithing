@@ -7,8 +7,9 @@ the tithing you've paid.
 
 - Works out tithing from your income (gross or net), or from the yearly increase
   in your net worth.
-- Writes the accruals to their own file, ``tithing.bean``, each linked to the
-  income it came from. Your own transactions are never changed.
+- Writes the accruals to their own file, each linked to the income it came from.
+  Your own transactions are never changed.
+- Turns on or off with a single ``include``.
 - Shows a one-page statement of account in Fava: income and deductions, with
   tithing credits, debits and the balance beside them.
 
@@ -25,12 +26,26 @@ Setting Up
 or, from a copy of this repository, ``pip install ".[fava]"``. Leave out
 ``[fava]`` if you only want the command line.
 
-Add this to your main ledger file:
+Tithing takes three files. You write the first two:
+
+.. code-block:: text
+
+   main.beancount          your ledger
+   └── tithing.bean        the settings
+       └── tithing-2026.bean   the accruals, generated; one file per year
+
+Add this to ``main.beancount``:
 
 .. code-block:: beancount
 
    plugin "minchin.beancount.tithing"
    include "tithing.bean"
+
+and put this in ``tithing.bean``, in the same folder:
+
+.. code-block:: beancount
+
+   include "tithing-*.bean"
 
    2026-01-01 custom "fava-extension" "minchin.beancount.tithing.fava_ext"
 
@@ -39,30 +54,45 @@ Add this to your main ledger file:
      income: "Income:Salary, Income:Interest"
      exclude: "Income:Gifts"
 
-If you use other plugins that change transactions, put this one after them.
+The ``plugin`` line has to be in the main file, because Beancount ignores plugins
+in included files. If you use other plugins that change transactions, put this one
+after them.
 
-Then create ``tithing.bean``, either with the button on Fava's *Tithing* page or
+Then create the accruals, either with the button on Fava's *Tithing* page or
 with:
 
 .. code-block:: sh
 
    bean-tithing main.beancount
 
-Until you do, Beancount reports that the file is missing.
+Until you do, Beancount reports that ``tithing-*.bean`` doesn't match any files.
 
 There is a complete ledger to try in ``examples/example.beancount``.
+
+Turning It Off
+--------------
+
+Take ``include "tithing.bean"`` out of the main file. The settings, the accruals
+and the Fava page all go with it, and the ``plugin`` line does nothing without
+them. Put it back to turn tithing on again.
+
+Your payments are still in the ledger, so for it to load without errors:
+
+- open ``Liabilities:Tithing`` in the main file, as they are posted to it
+- keep any ``balance`` checks of that account in ``tithing.bean``, as they depend
+  on the accruals
 
 Keeping It Up to Date
 ---------------------
 
-``tithing.bean`` is never updated by itself. After you add, change or remove
+The accruals are never updated by themselves. After you add, change or remove
 income, press the button or run ``bean-tithing`` again. Until then, Fava and
 ``bean-check`` report that entries are missing or out of date, and the balance of
 your tithing account is off. (The *Tithing* page itself is always worked out
 afresh.)
 
-The whole file is rewritten each time, so don't edit it. A file that this package
-didn't write is never overwritten.
+The generated files are rewritten each time, so don't edit them. A file that this
+package didn't write, or that you've added entries to, is never overwritten.
 
 Each accrual looks like this:
 
@@ -121,8 +151,8 @@ Tithing, Balance     What you owe; negative if you've prepaid
 - Fava's time filter works here: earlier lines are rolled into *Balance Forward*.
 - Click a description to open the transaction.
 - The links at the top show the same dates worked out from income or from net
-  worth, to compare them. Only the method in your settings is written to
-  ``tithing.bean``.
+  worth, to compare them. Only the method in your settings is written to the
+  file.
 - For commas in large numbers, add ``option "render_commas" "TRUE"`` to your
   ledger.
 
@@ -146,9 +176,10 @@ Setting           Default                    Meaning
 ``expense``       ``Expenses:Tithing``       Where the accruals are expensed
 ``liability``     ``Liabilities:Tithing``    What you owe, and where you pay
 ``currency``      first operating currency   Other currencies are converted to it
-``output``        ``"tithing.bean"``         File for the accruals, relative to
-                                             the main ledger file. ``{year}`` is
-                                             replaced by each accrual's year
+``output``        ``"tithing-{year}.bean"``  File for the accruals, relative to
+                                             the file with the settings.
+                                             ``{year}`` is replaced by each
+                                             accrual's year
 ================  =========================  ====================================
 
 ``income``, ``exclude`` and ``deductions`` take a list separated by commas. An
@@ -174,20 +205,25 @@ To tithe on the yearly increase in your net worth instead of on income:
      mode: "net-worth"
      exclude: "Income:Gifts, Assets:House"
 
-A New File Each Year
---------------------
+Choosing the Files
+------------------
 
-Put ``{year}`` in the file name, and include the files with a wildcard:
+Each year's accruals get their own file, and ``include "tithing-*.bean"`` picks
+them all up. To keep them somewhere else, or all in one file, change ``output``
+and the ``include`` to match:
 
 .. code-block:: beancount
 
-   include "tithing-*.bean"
+   include "tithing-accruals.bean"
 
    2026-01-01 custom "tithing" "start"
-     output: "tithing-{year}.bean"
+     output: "tithing-accruals.bean"
 
 You can also give a new ``output`` at a reset. Accruals from before the reset
 stay in the old file, so keep including both.
+
+The settings don't need a file of their own: they work in the main file too, with
+the ``include`` of the accruals beside them.
 
 Keep your old ``"start"`` and ``"reset"`` directives. The files are worked out
 from them, so accruals for a period you remove are removed too.
@@ -214,10 +250,29 @@ The statement still says "net income", and doesn't show their deductions.
 Deductions posted to an account that isn't listed, such as plain
 ``Expenses:Taxes``, aren't taken off, and there is no warning.
 
+Clearing the Balance
+--------------------
+
+To write off what you owe without paying it, such as after a hard year, add:
+
+.. code-block:: beancount
+
+   2026-12-31 custom "tithing" "clear"
+
+This brings the balance to zero at the end of that day, whether it was owed or
+prepaid, and carries on with the same settings. Anything that accrued that day is
+cleared too, so with ``"net-worth"``, December 31 includes that year's tithing. A
+date in the future does nothing until it comes.
+
+It's a line of its own on the statement, *Cleared without payment*, and isn't
+counted as tithing paid. The accrual is taken back from ``Expenses:Tithing``. To
+bring back the balance, delete the line and update.
+
 Starting Again
 --------------
 
-A reset clears whatever is owed or prepaid, as of the day before, and starts
+A reset clears the balance in the same way, and can change the settings too. It
+clears whatever is owed or prepaid, as of the day before, and starts
 from zero. Any setting can change at a reset, including the accounts. Settings
 you leave out stay as they were.
 
@@ -252,8 +307,10 @@ bill lowers what you owe, and a tax refund raises it.
 
 - Net worth is all assets and liabilities at market prices (or at cost, if there
   is no price), without the tithing account and anything in ``exclude``.
-- Nothing is owed for a year of decrease, and the loss doesn't carry over to the
-  next year.
+- In a year of decrease, nothing is owed and nothing is refunded. Any balance
+  from before carries forward; see `Clearing the Balance`_ to write it off.
+- The loss doesn't carry over, either. If your net worth falls by 10,000 and
+  recovers the next year, the recovery is an increase of 10,000.
 - ``income`` isn't used.
 - Moving money into an excluded asset looks like a decrease.
 - The current year is shown as an estimate, with the balance you'd have if the
@@ -268,8 +325,16 @@ Amounts are rounded to the cent.
 If Something's Wrong
 --------------------
 
-"... entries in tithing.bean are missing or out of date"
-   Update the file. If that doesn't help, check that your ledger includes it.
+"... entries in tithing-\*.bean are missing or out of date"
+   Update the file. If that doesn't help, check that ``tithing.bean`` includes it.
+
+"... has entries that beancount-tithing didn't generate"
+   ``output`` names a file with entries of your own, such as the settings. Move
+   them, or change ``output``. If it's an old generated file that you've reused for
+   your settings, delete the generated entries from it.
+
+Income has no ``^tithing-...`` link, and nothing is reported as out of date
+   The ``plugin`` line is missing from the main file.
 
 "pay tithing to Liabilities:Tithing, not Expenses:Tithing"
    See `Recording Payments`_.

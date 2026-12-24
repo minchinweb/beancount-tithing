@@ -8,6 +8,7 @@ stay as you wrote them.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from beancount.core.data import Directive
@@ -24,9 +25,9 @@ def tithing(
     result = compute(entries, options_map)
     errors = list(result.errors)
     if result.periods:
-        stale = count_stale(entries, result, options_map)
+        stale = count_stale(entries, result)
         if stale:
-            name = result.periods[-1].settings.output
+            name = Path(result.periods[-1].settings.output).name.replace("{year}", "*")
             errors.append(
                 TithingError(
                     {"filename": options_map["filename"], "lineno": 0},

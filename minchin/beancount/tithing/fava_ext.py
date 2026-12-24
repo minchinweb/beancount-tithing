@@ -90,11 +90,24 @@ class TithingLedger(FavaExtensionBase):
 
     def paths(self, result: Result) -> list[Path]:
         """The files the accruals go in."""
-        return list(by_file(result, self.ledger.options))
+        return list(by_file(result))
+
+    def settings_file(self, result: Result) -> Path:
+        """The file with the settings in use, which should include the others."""
+        return Path(result.periods[-1].entry.meta["filename"]).resolve()
+
+    def lacks_plugin(self) -> bool:
+        """
+        Whether the main ledger file doesn't load the plugin.
+
+        Beancount ignores ``plugin`` lines in included files, and says nothing.
+        """
+        names = [name for name, _ in self.ledger.options["plugin"]]
+        return "minchin.beancount.tithing" not in names
 
     def names(self, result: Result) -> list[str]:
-        """The same files, as you'd write them in the ledger."""
-        folder = Path(self.ledger.options["filename"]).parent.resolve()
+        """The same files, as you'd include them beside the settings."""
+        folder = self.settings_file(result).parent
         return [
             Path(os.path.relpath(path, folder)).as_posix()
             for path in self.paths(result)
@@ -118,12 +131,12 @@ class TithingLedger(FavaExtensionBase):
         return written.strftime("%Y-%m-%d %H:%M:%S")
 
     def stale(self, result: Result) -> int:
-        """How many entries of `tithing.bean` are out of date."""
-        return count_stale(self.ledger.all_entries, result, self.ledger.options)
+        """How many generated entries are out of date."""
+        return count_stale(self.ledger.all_entries, result)
 
     @extension_endpoint("update", ["POST"])
     def update(self) -> Response:
-        """Recalculate and write `tithing.bean`, for the button on the page."""
+        """Recalculate and write the accruals, for the button on the page."""
         # A page on another site can't send JSON here without the browser
         # asking first, so this stops it from pressing the button for you.
         if not request.is_json:
@@ -133,7 +146,7 @@ class TithingLedger(FavaExtensionBase):
         if not result.periods:
             return self._reply("Tithing isn't set up.", 400)
         try:
-            write(self.ledger.all_entries, result, self.ledger.options)
+            write(self.ledger.all_entries, result)
         except (NotGeneratedError, OSError) as error:
             return self._reply(str(error), 409)
         # Fava doesn't watch a file that was missing when it loaded the ledger
